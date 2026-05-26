@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dashboard Clima Santo André</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: rgba(15, 23, 42, 0.95);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent2: #22c55e;
+      --danger: #fb7185;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, system-ui, sans-serif;
+      background: radial-gradient(circle at top, #1e293b 0%, #0f172a 100%);
+      color: var(--text);
+      padding: 24px;
+    }
+    .page { max-width: 1100px; margin: 0 auto; display: grid; gap: 20px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 24px;
+      box-shadow: 0 20px 55px rgba(0, 0, 0, 0.25);
+    }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: center; }
+    .header h1 { margin: 0; font-size: clamp(1.8rem, 2.2vw, 2.6rem); }
+    .summary { color: var(--muted); max-width: 600px; line-height: 1.6; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+    .stats { display: grid; gap: 14px; margin-top: 18px; }
+    .stat { display: flex; justify-content: space-between; gap: 12px; background: rgba(255,255,255,0.04); border: 1px solid rgba(148,163,184,0.12); border-radius: 18px; padding: 18px; }
+    .stat strong { font-size: 1.05rem; }
+    .forecast { display: grid; gap: 12px; margin-top: 18px; }
+    .forecast-day {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 12px;
+      padding: 18px;
+      border-radius: 18px;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(148,163,184,0.10);
+    }
+    .forecast-day strong { display: block; margin-bottom: 6px; }
+    .status { margin-top: 12px; color: var(--muted); }
+    .status.error { color: var(--danger); }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="card header">
+      <div>
+        <h1>Previsão do tempo – Santo André</h1>
+        <p class="summary">Temperatura, chuva e previsão para os próximos 7 dias com atualização automática a cada 5 minutos.</p>
+      </div>
+      <div class="stats">
+        <div class="stat">
+          <span>Última atualização</span>
+          <strong id="updateTime">Carregando...</strong>
+        </div>
+        <div class="stat">
+          <span>Fonte</span>
+          <strong>Open-Meteo</strong>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="status" id="statusMessage">Buscando dados...</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Temperatura</h2>
+        <canvas id="tempChart" height="260"></canvas>
+      </div>
+      <div class="card">
+        <h2>Chuva prevista</h2>
+        <canvas id="rainChart" height="260"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Previsão diária</h2>
+      <div class="forecast" id="forecastList"></div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    const coords = { latitude: -23.6653, longitude: -46.5308 };
+    const apiUrl = (start, end) => `https://api.open-meteo.com/v1/forecast?latitude=${coords.latitude}&longitude=${coords.longitude}&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=America%2FSao_Paulo&start_date=${start}&end_date=${end}`;
+
+    const statusMessage = document.getElementById('statusMessage');
+    const updateTime = document.getElementById('updateTime');
+    const forecastList = document.getElementById('forecastList');
+
+    let tempChart;
+    let rainChart;
+    let lastData = null;
+
+    function formatDateBr(date) {
+      return new Date(date).toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' });
+    }
+
+    function updateStatus(message, type = '') {
+      statusMessage.textContent = message;
+      statusMessage.className = type ? `status ${type}` : 'status';
+    }
+
+    function buildDataUrl() {
+      const today = new Date();
+      const start = new Date(today);
+      start.setDate(start.getDate() - 2);
+      const end = new Date(today);
+      end.setDate(end.getDate() + 7);
+      const startDate = start.toISOString().slice(0, 10);
+      const endDate = end.toISOString().slice(0, 10);
+      return apiUrl(startDate, endDate);
+    }
+
+    function renderChart(id, labels, datasets, options = {}) {
+      const ctx = document.getElementById(id).getContext('2d');
+      if (id === 'tempChart' && tempChart) tempChart.destroy();
+      if (id === 'rainChart' && rainChart) rainChart.destroy();
+
+      const chart = new Chart(ctx, {
+        type: options.type || 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          plugins: {
+            legend: { labels: { color: '#cbd5e1' } },
+            tooltip: { callbacks: { label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y}${ctx.dataset.unit || ''}` } }
+          },
+          scales: {
+            x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } },
+            y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } }
+          }
+        }
+      });
+
+      if (id === 'tempChart') tempChart = chart;
+      if (id === 'rainChart') rainChart = chart;
+    }
+
+    function renderForecast(dates, maxTemp, minTemp, rain) {
+      forecastList.innerHTML = '';
+      dates.forEach((date, i) => {
+        const item = document.createElement('div');
+        item.className = 'forecast-day';
+        item.innerHTML = `
+          <div>
+            <strong>${formatDateBr(date)}</strong>
+            <span>Máx ${maxTemp[i].toFixed(0)}°C • Mín ${minTemp[i].toFixed(0)}°C</span>
+          </div>
+          <div>
+            <strong>${rain[i].toFixed(1)} mm</strong>
+            <span style="color: var(--muted);">chuva</span>
+          </div>
+        `;
+        forecastList.appendChild(item);
+      });
+    }
+
+    async function loadClima() {
+      updateStatus('Buscando dados...');
+      try {
+        const response = await fetch(buildDataUrl());
+        const data = await response.json();
+
+        const dates = data.daily.time.slice(0, 7);
+        const maxTemp = data.daily.temperature_2m_max.slice(0, 7);
+        const minTemp = data.daily.temperature_2m_min.slice(0, 7);
+        const rain = data.daily.precipitation_sum.slice(0, 7);
+
+        lastData = { dates, maxTemp, minTemp, rain };
+
+        renderChart('tempChart', dates, [
+          { label: 'Máxima (°C)', data: maxTemp, borderColor: 'var(--accent)', backgroundColor: 'rgba(56,189,248,0.18)', fill: true, tension: 0.3, pointRadius: 4 },
+          { label: 'Mínima (°C)', data: minTemp, borderColor: 'var(--accent2)', backgroundColor: 'rgba(34,197,94,0.14)', fill: true, tension: 0.3, pointRadius: 4 }
+        ]);
+
+        renderChart('rainChart', dates, [
+          { label: 'Chuva (mm)', data: rain, borderColor: 'var(--accent)', backgroundColor: 'rgba(56,189,248,0.35)', unit: ' mm', tension: 0.3, pointRadius: 4, type: 'bar' }
+        ]);
+
+        renderForecast(dates, maxTemp, minTemp, rain);
+        updateTime.textContent = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });
+        updateStatus('Dados atualizados com sucesso.');
+      } catch (error) {
+        console.error(error);
+        updateStatus('Erro ao buscar dados. Verifique a conexão. Tentando novamente em 5 minutos.', 'error');
+        if (lastData) {
+          renderChart('tempChart', lastData.dates, [
+            { label: 'Máxima (°C)', data: lastData.maxTemp, borderColor: 'var(--accent)', backgroundColor: 'rgba(56,189,248,0.18)', fill: true, tension: 0.3, pointRadius: 4 },
+            { label: 'Mínima (°C)', data: lastData.minTemp, borderColor: 'var(--accent2)', backgroundColor: 'rgba(34,197,94,0.14)', fill: true, tension: 0.3, pointRadius: 4 }
+          ]);
+          renderChart('rainChart', lastData.dates, [
+            { label: 'Chuva (mm)', data: lastData.rain, borderColor: 'var(--accent)', backgroundColor: 'rgba(56,189,248,0.35)', unit: ' mm', type: 'bar' }
+          ]);
+          renderForecast(lastData.dates, lastData.maxTemp, lastData.minTemp, lastData.rain);
+        }
+      }
+    }
+
+    loadClima();
+    setInterval(loadClima, 5 * 60 * 1000);
+  </script>
+</body>
+</html>
